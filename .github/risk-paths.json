@@ -18,6 +18,8 @@
     {"glob": "internal/protocol/crypto.go", "level": "L1", "why": "auth: derives the session key from the shared security key"},
     {"glob": "internal/protocol/stream.go", "level": "L1", "why": "auth: the encrypted stream to the peer"},
     {"glob": "internal/network/client.go", "level": "L1", "why": "auth: the handshake that admits the peer"},
-    {"glob": "internal/config/**", "level": "L1", "why": "secrets and credentials: reads the security key from the config file"}
+    {"glob": "internal/network/files.go", "level": "L1", "why": "auth: the clipboard socket handshake and encrypted file transfer"},
+    {"glob": "internal/config/**", "level": "L1", "why": "secrets and credentials: reads the security key from the config file"},
+    {"glob": "macos/*.sh", "level": "L2", "why": "destructive operations: installs, signs and removes binaries and LaunchAgents in the user's home"}
   ]
 }

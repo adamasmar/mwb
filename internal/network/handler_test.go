@@ -3,8 +3,11 @@ package network
 
 import (
 	"math"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/bketelsen/mwb/internal/clipboard"
 	"github.com/bketelsen/mwb/internal/input"
 	"github.com/bketelsen/mwb/internal/protocol"
 )
@@ -238,5 +241,75 @@ func TestHandleMiddleButton(t *testing.T) {
 	h.HandlePacket(pkt)
 	if len(mock.ButtonDowns) != 1 || mock.ButtonDowns[0] != input.BTN_MIDDLE {
 		t.Errorf("expected BTN_MIDDLE down, got %v", mock.ButtonDowns)
+	}
+}
+
+type fakeClipboard struct{ text []string }
+
+func (f *fakeClipboard) SetText(text string)        { f.text = append(f.text, text) }
+func (f *fakeClipboard) SetImage(data []byte) error { return nil }
+
+func TestHandleClipboardText(t *testing.T) {
+	sink := &fakeClipboard{}
+	h := &Handler{Clipboard: sink}
+	want := strings.Repeat("copied on Windows ✓ ", 20)
+	data, err := clipboard.EncodeText(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkts := clipboardPackets(1, data)
+	if len(pkts) < 3 {
+		t.Fatalf("expected several chunks, got %d packets", len(pkts))
+	}
+	for _, p := range pkts {
+		wire, err := protocol.UnmarshalPacket(p.Marshal())
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.HandlePacket(wire)
+	}
+	if len(sink.text) != 1 || sink.text[0] != want {
+		t.Fatalf("clipboard got %q", sink.text)
+	}
+
+	// A second copy starts a fresh transfer.
+	for _, p := range clipboardPackets(1, mustEncode(t, "second")) {
+		h.HandlePacket(p)
+	}
+	if len(sink.text) != 2 || sink.text[1] != "second" {
+		t.Fatalf("clipboard got %q", sink.text)
+	}
+}
+
+func mustEncode(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := clipboard.EncodeText(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestHandlerReleasesKeysHeldWhenInputStops(t *testing.T) {
+	dev := &MockInputDevice{}
+	h := &Handler{Mouse: dev, Keyboard: dev}
+	h.HandlePacket(&protocol.Packet{Type: protocol.Keyboard, Keyboard: protocol.KeyboardData{WVk: 0xA2}}) // Ctrl down
+	h.HandlePacket(&protocol.Packet{Type: protocol.Mouse, Mouse: protocol.MouseData{DwFlags: protocol.WM_LBUTTONDOWN}})
+	h.HandlePacket(&protocol.Packet{Type: protocol.Mouse, Mouse: protocol.MouseData{DwFlags: protocol.WM_MOUSEMOVE}})
+	if len(dev.KeyUps)+len(dev.ButtonUps) != 0 {
+		t.Fatal("released keys while input was continuous")
+	}
+
+	// The cursor left with Ctrl and the button down, then came back.
+	h.lastInput = time.Now().Add(-3 * time.Second)
+	h.HandlePacket(&protocol.Packet{Type: protocol.Mouse, Mouse: protocol.MouseData{DwFlags: protocol.WM_MOUSEMOVE}})
+	if len(dev.KeyUps) != 1 || dev.KeyUps[0] != dev.KeyDowns[0] || len(dev.ButtonUps) != 1 || dev.ButtonUps[0] != input.BTN_LEFT {
+		t.Fatalf("key ups %v, button ups %v", dev.KeyUps, dev.ButtonUps)
+	}
+
+	// Nothing is left to release.
+	h.ReleaseHeld()
+	if len(dev.KeyUps) != 1 || len(dev.ButtonUps) != 1 {
+		t.Fatal("released twice")
 	}
 }

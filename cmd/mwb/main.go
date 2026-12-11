@@ -2,18 +2,23 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/bketelsen/mwb/internal/clipboard"
 	"github.com/bketelsen/mwb/internal/config"
 	"github.com/bketelsen/mwb/internal/input"
 	"github.com/bketelsen/mwb/internal/network"
+	"github.com/bketelsen/mwb/internal/status"
 )
 
 func main() {
@@ -60,13 +65,139 @@ func main() {
 
 	slog.Info("virtual input devices created")
 
+	if !input.AccessibilityTrusted() {
+		// Exit once permission is granted so the launch agent restarts mwb
+		// with input working, without the user having to restart it.
+		go func() {
+			for range time.Tick(3 * time.Second) {
+				if input.AccessibilityTrusted() {
+					slog.Info("Accessibility permission granted, restarting")
+					os.Exit(1)
+				}
+			}
+		}()
+	}
+
 	handler := &network.Handler{
 		Mouse:    mouse,
 		Keyboard: keyboard,
 	}
 
+	var clip *clipboard.Local
+	if cfg.ShareClipboard() {
+		if clip, err = clipboard.NewLocal(); err != nil {
+			slog.Warn("clipboard sharing disabled", "err", err)
+		} else {
+			handler.Clipboard = clip
+		}
+	}
+
+	// Files are pulled and pushed by the peer connecting to our clipboard
+	// port, which only works when it can reach us, as in listen mode.
+	st := &status.Writer{Path: status.DefaultPath()}
+	st.SetState(status.Waiting, "")
+	defer st.SetState(status.Stopped, "")
+
+	var files *network.Files
+	if clip != nil && cfg.Listen {
+		home, _ := os.UserHomeDir()
+		files = &network.Files{
+			Key:  cfg.Key,
+			Dir:  filepath.Join(home, "Downloads", "MWB"),
+			Sink: clip,
+			OnReceived: func(path string) {
+				st.FileTransferred("received", path)
+				notifyReceived(path)
+			},
+			OnSent: func(path string) { st.FileTransferred("sent", path) },
+		}
+		handler.Files = files
+	}
+
+	// serve runs one connection, sharing what is copied locally with the peer
+	// while it is up.
+	serve := func(conn *network.Conn) error {
+		st.SetState(status.Connected, conn.RemoteName)
+		defer st.SetState(status.Waiting, "")
+		if files != nil {
+			files.Attach(conn)
+			defer files.Detach(conn)
+		}
+		if clip != nil {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go clip.Watch(ctx, 500*time.Millisecond, func(c clipboard.Content) {
+				if len(c.Files) > 0 {
+					if files == nil {
+						return
+					}
+					if err := files.Offer(c.Files[0]); err != nil {
+						slog.Warn("could not offer copied file", "err", err)
+						return
+					}
+					slog.Info("file copied, offered to peer", "path", c.Files[0])
+					return
+				}
+				if files != nil {
+					files.ClearOffer()
+				}
+				if err := network.SendClipboardText(conn, c.Text); err != nil {
+					slog.Warn("could not send clipboard", "err", err)
+					return
+				}
+				slog.Info("clipboard text sent", "chars", len([]rune(c.Text)))
+			})
+		}
+		defer handler.ReleaseHeld()
+		return network.ReceiveLoop(conn, handler)
+	}
+
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+
+	if cfg.Listen {
+		addr := fmt.Sprintf(":%d", cfg.MessagePort())
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error listening on %s: %v\n", addr, err)
+			os.Exit(1)
+		}
+		slog.Info("listening", "addr", addr, "allowed", cfg.Host)
+		if files != nil {
+			clipAddr := fmt.Sprintf(":%d", cfg.Port)
+			cln, err := net.Listen("tcp", clipAddr)
+			if err != nil {
+				slog.Warn("file transfer disabled", "err", err)
+				handler.Files, files = nil, nil
+			} else {
+				slog.Info("listening for file transfers", "addr", clipAddr)
+				go func() {
+					if err := files.Serve(cln, cfg.Host); err != nil {
+						slog.Error("file transfer server stopped", "err", err)
+					}
+				}()
+			}
+		}
+		go func() {
+			for {
+				conn, err := network.Listen(ln, cfg.Host, cfg.Key, cfg.Name)
+				if err != nil {
+					slog.Error("listen failed", "err", err)
+					time.Sleep(time.Second)
+					continue
+				}
+				slog.Info("connected", "remote", conn.RemoteName)
+				if err := serve(conn); err != nil {
+					slog.Error("receive loop error", "err", err)
+				}
+				_ = conn.Close()
+				slog.Info("disconnected, waiting for reconnect")
+			}
+		}()
+		sig := <-sigCh
+		slog.Info("shutting down", "signal", sig)
+		return
+	}
 
 	go func() {
 		backoff := 1 * time.Second
@@ -87,7 +218,7 @@ func main() {
 			slog.Info("connected", "remote", conn.RemoteName)
 			backoff = 1 * time.Second
 
-			if err := network.ReceiveLoop(conn, handler); err != nil {
+			if err := serve(conn); err != nil {
 				slog.Error("receive loop error", "err", err)
 			}
 
@@ -99,4 +230,13 @@ func main() {
 
 	sig := <-sigCh
 	slog.Info("shutting down", "signal", sig)
+}
+
+// notifyReceived shows a notification for a file received from the peer.
+func notifyReceived(path string) {
+	_ = exec.Command("osascript",
+		"-e", "on run argv",
+		"-e", `display notification ("Saved to Downloads/MWB and copied: " & item 1 of argv) with title "Mouse Without Borders"`,
+		"-e", "end run",
+		filepath.Base(path)).Run()
 }

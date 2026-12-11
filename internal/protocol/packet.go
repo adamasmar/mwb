@@ -45,8 +45,19 @@ type Packet struct {
 	Keyboard  KeyboardData
 	Handshake HandshakeData
 
+	// Data is the clipboard chunk carried in bytes 16-63 of ClipboardText,
+	// ClipboardImage and ClipboardDataEnd packets.
+	Data [ClipboardChunkSize]byte
+
 	// Extended area (bytes 32-63, only for big packets)
 	machineName [32]byte
+}
+
+// ClipboardChunkSize is the number of clipboard bytes carried per packet.
+const ClipboardChunkSize = PacketSizeEx - 16
+
+func isClipboardData(pt PackageType) bool {
+	return pt == ClipboardText || pt == ClipboardImage || pt == ClipboardDataEnd
 }
 
 // SetMachineName sets the machine name (ASCII, max 32 chars, space-padded).
@@ -99,7 +110,9 @@ func (p *Packet) Marshal() []byte {
 	}
 
 	// Extended area: bytes 32-63 (machine name for big packets)
-	if big {
+	if isClipboardData(p.Type) {
+		copy(buf[16:64], p.Data[:])
+	} else if big {
 		copy(buf[32:64], p.machineName[:])
 	}
 
@@ -138,7 +151,9 @@ func UnmarshalPacket(buf []byte) (*Packet, error) {
 	}
 
 	// Extended area for big packets
-	if IsBigPacket(p.Type) && len(buf) >= PacketSizeEx {
+	if isClipboardData(p.Type) && len(buf) >= PacketSizeEx {
+		copy(p.Data[:], buf[16:64])
+	} else if IsBigPacket(p.Type) && len(buf) >= PacketSizeEx {
 		copy(p.machineName[:], buf[32:64])
 	}
 

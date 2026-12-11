@@ -204,3 +204,33 @@ func TestDetectSchemeShortProbe(t *testing.T) {
 		t.Fatal("DetectScheme accepted a short probe")
 	}
 }
+
+func TestDetectGarage(t *testing.T) {
+	const key = "TestSecurityKey!!"
+	magic := uint32(0x64540000)
+	var wire bytes.Buffer
+	enc, err := NewSchemeEncryptWriter(&wire, key, SchemeGarage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &Packet{Type: Handshake, ID: 1, Src: 7}
+	buf := hs.Marshal()
+	StampPacket(buf, magic)
+	if _, err := enc.Write(append(make([]byte, 16), buf...)); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, _, _, err := DetectScheme(wire.Bytes()[:ProbeSize-HeaderSize], key, Get24BitHash(key)); err == nil {
+		t.Fatal("DetectScheme accepted a garage stream")
+	}
+	gotKey, gotMagic, err := DetectGarage(wire.Bytes(), key)
+	if err != nil {
+		t.Fatalf("DetectGarage: %v", err)
+	}
+	if gotMagic != magic || !bytes.Equal(gotKey, DeriveGarageKey(key)) {
+		t.Fatalf("DetectGarage = magic %08x, want %08x", gotMagic, magic)
+	}
+	if _, _, err := DetectGarage(wire.Bytes(), "OtherSecurityKey"); err == nil {
+		t.Fatal("DetectGarage accepted the wrong key")
+	}
+}

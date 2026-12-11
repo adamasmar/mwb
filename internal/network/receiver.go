@@ -21,6 +21,9 @@ func ReceiveLoop(conn *Conn, handler *Handler) error {
 			return err
 		}
 
+		if pkt.Type != protocol.Mouse {
+			slog.Debug("packet received", "type", pkt.Type)
+		}
 		switch pkt.Type {
 		case protocol.Hi:
 			slog.Debug("Hi received, responding with Hello", "localName", conn.LocalName, "machineID", conn.MachineID)

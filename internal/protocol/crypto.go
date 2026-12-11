@@ -4,6 +4,7 @@ package protocol
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha1"
 	"crypto/sha512"
 	"encoding/binary"
 	"fmt"
@@ -33,6 +34,35 @@ func DeriveKey(securityKey string) []byte {
 	return pbkdf2.Key([]byte(securityKey), pbkdf2Salt(), pbkdf2Iter, aesKeySize, sha512.New)
 }
 
+// DeriveGarageKey derives the SchemeGarage key: PBKDF2-SHA1 with the legacy
+// salt and 50,000 iterations.
+func DeriveGarageKey(securityKey string) []byte {
+	return pbkdf2.Key([]byte(securityKey), pbkdf2Salt(), pbkdf2Iter, aesKeySize, sha1.New)
+}
+
+// DetectGarage checks whether prefix starts a SchemeGarage stream whose first
+// packet is a Handshake with a valid checksum. Garage MWB derives its magic
+// number differently, so the magic is taken from that packet; decrypting it
+// already proves the peer holds the same security key.
+func DetectGarage(prefix []byte, securityKey string) (key []byte, magic uint32, err error) {
+	if len(prefix) < aesBlockSize+PacketSize {
+		return nil, 0, fmt.Errorf("probe too short: %d bytes", len(prefix))
+	}
+	key = DeriveGarageKey(securityKey)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, 0, err
+	}
+	pt := make([]byte, aesBlockSize+PacketSize)
+	cipher.NewCBCDecrypter(block, FixedIV()).CryptBlocks(pt, prefix[:len(pt)])
+	pkt := pt[aesBlockSize:]
+	magic = uint32(pkt[3])<<24 | uint32(pkt[2])<<16
+	if PackageType(pkt[0]) != Handshake || ValidatePacket(pkt, magic) != nil {
+		return nil, 0, fmt.Errorf("not a garage stream")
+	}
+	return key, magic, nil
+}
+
 // FixedIV returns the 16-byte IV for AES-CBC (ASCII "1844674407370955").
 func FixedIV() []byte {
 	s := initialIVStr
@@ -53,6 +83,9 @@ const (
 	SchemeHeader50k
 	// SchemeHeader100k is SchemeHeader50k with 100,000 iterations (PowerToys #49600).
 	SchemeHeader100k
+	// SchemeGarage is SchemeLegacy with a PBKDF2-SHA1 key, as used by the
+	// standalone Microsoft Garage MWB 2.1.x.
+	SchemeGarage
 )
 
 func (s Scheme) String() string {
@@ -63,13 +96,15 @@ func (s Scheme) String() string {
 		return "header-50k"
 	case SchemeHeader100k:
 		return "header-100k"
+	case SchemeGarage:
+		return "garage"
 	}
 	return fmt.Sprintf("Scheme(%d)", int(s))
 }
 
 // HasHeader reports whether streams start with a cleartext salt+IV header.
 func (s Scheme) HasHeader() bool {
-	return s != SchemeLegacy
+	return s != SchemeLegacy && s != SchemeGarage
 }
 
 func (s Scheme) iterations() int {

@@ -208,7 +208,7 @@ func TestSetupTimesOutWhenPeerStopsReading(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		_, err := setup(raw, securityKey, "linux-test")
+		_, err := setup(raw, securityKey, "linux-test", 0)
 		result <- err
 	}()
 	select {
@@ -236,7 +236,7 @@ func TestSetupTimesOutWhenPeerSendsNothing(t *testing.T) {
 
 	result := make(chan error, 1)
 	go func() {
-		_, err := setup(raw, "TestSecurityKey!!", "linux-test")
+		_, err := setup(raw, "TestSecurityKey!!", "linux-test", 0)
 		result <- err
 	}()
 	select {
@@ -311,7 +311,7 @@ func TestSetupClearsDeadline(t *testing.T) {
 		_, _ = io.Copy(io.Discard, peer)
 	}()
 
-	c, err := setup(recorded, securityKey, "linux-test")
+	c, err := setup(recorded, securityKey, "linux-test", 0)
 	if err != nil {
 		t.Fatalf("setup: %v", err)
 	}
@@ -350,5 +350,25 @@ func TestSetupClearsDeadline(t *testing.T) {
 	}
 	if got.Type != pkt.Type || got.ID != pkt.ID {
 		t.Fatalf("packet = %+v, want type %d and ID %d", got, pkt.Type, pkt.ID)
+	}
+}
+
+func TestPacketIDsDoNotRestartPerConnection(t *testing.T) {
+	var first, second bytes.Buffer
+	a, b := testConn(t, &first), testConn(t, &second)
+	for range 3 {
+		if err := a.SendPacket(&protocol.Packet{Type: protocol.Heartbeat}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := b.SendPacket(&protocol.Packet{Type: protocol.Heartbeat}); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int32]bool{}
+	for _, p := range append(sentPackets(t, first.Bytes()), sentPackets(t, second.Bytes())...) {
+		if p.ID <= 0 || seen[p.ID] {
+			t.Fatalf("packet ID %d reused or invalid; the peer would drop it", p.ID)
+		}
+		seen[p.ID] = true
 	}
 }

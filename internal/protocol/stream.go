@@ -28,6 +28,9 @@ func NewEncryptWriter(w io.Writer, key, iv []byte) (*EncryptWriter, error) {
 // NewSchemeEncryptWriter writes the cleartext salt+IV header to w when the
 // scheme uses one, and returns a writer encrypting with the matching key.
 func NewSchemeEncryptWriter(w io.Writer, securityKey string, s Scheme) (*EncryptWriter, error) {
+	if s == SchemeGarage {
+		return NewEncryptWriter(w, DeriveGarageKey(securityKey), FixedIV())
+	}
 	if !s.HasHeader() {
 		return NewEncryptWriter(w, DeriveKey(securityKey), FixedIV())
 	}
@@ -39,6 +42,23 @@ func NewSchemeEncryptWriter(w io.Writer, securityKey string, s Scheme) (*Encrypt
 		return nil, fmt.Errorf("send encryption header: %w", err)
 	}
 	return NewEncryptWriter(w, DeriveSchemeKey(securityKey, header[:saltSize], s), header[saltSize:])
+}
+
+// NewSchemeDecryptReader reads the salt+IV header from r when the scheme uses
+// one, and returns a reader decrypting the stream a peer opened with the
+// matching NewSchemeEncryptWriter.
+func NewSchemeDecryptReader(r io.Reader, securityKey string, s Scheme) (*DecryptReader, error) {
+	if s == SchemeGarage {
+		return NewDecryptReader(r, DeriveGarageKey(securityKey), FixedIV())
+	}
+	if !s.HasHeader() {
+		return NewDecryptReader(r, DeriveKey(securityKey), FixedIV())
+	}
+	header := make([]byte, HeaderSize)
+	if _, err := io.ReadFull(r, header); err != nil {
+		return nil, fmt.Errorf("read encryption header: %w", err)
+	}
+	return NewDecryptReader(r, DeriveSchemeKey(securityKey, header[:saltSize], s), header[saltSize:])
 }
 
 // Write encrypts data and writes to the underlying writer.

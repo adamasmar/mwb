@@ -33,6 +33,40 @@ mwb
 
 In PowerToys Mouse Without Borders, select **Refresh connections** and place the client in the device layout. [Run mwb](https://bketelsen.github.io/mwb/guides/run/) explains services, flags, and logs.
 
+## Fork additions
+
+This fork adds features for sharing a Windows PC with a Mac when the Windows PC runs the standalone Microsoft Garage Mouse Without Borders 2.1.x and blocks inbound connections. Control is one way: the Windows PC drives the Mac, and the Mac never sends input to the Windows PC.
+
+- **Listen mode.** With `listen = true`, mwb waits for the Windows PC to connect instead of dialing out. Only connections from `host` are accepted.
+- **Garage MWB.** Detects and speaks the key scheme used by Garage MWB 2.1.x, as well as PowerToys.
+- **Clipboard.** Copied text goes both ways. Set `clipboard = false` to turn it off.
+- **Files.** Copy a file on Windows, move to the Mac and paste. It is saved to `~/Downloads/MWB` and placed on the clipboard. Windows MWB only sends the first file of a multi-file copy and refuses folders and files over 100 MB, so zip several files first.
+- **Stuck keys and clicks.** Keys and buttons held when the cursor leaves the Mac are released, and every injected event carries the modifier state the Windows PC sent.
+- **Menu bar app.** MWB Status shows whether the Windows PC is connected and the last file received. It can open the received files folder and the log, and start, restart or stop mwb.
+
+### Set up on macOS
+
+Create `~/.config/mwb/config.toml`:
+
+```toml
+host = "192.168.1.50"       # the Windows PC
+key = 'YourSecurityKey'     # the security key shown in Mouse Without Borders
+name = "mac"
+listen = true
+```
+
+Then build, install and start everything at login:
+
+```sh
+MWB_CODESIGN_IDENTITY="my-codesign-cert" macos/install.sh
+```
+
+`MWB_CODESIGN_IDENTITY` is optional. Without a stable identity, macOS asks for Accessibility again after every rebuild. A self-signed code signing certificate made in Keychain Access works. Grant Accessibility to `~/.local/bin/mwb` in System Settings > Privacy & Security.
+
+On the Windows PC, add the Mac's name and IP address in Mouse Without Borders and click **Apply**. Windows MWB only retries a dropped connection once, so after the Mac sleeps or changes network, click **Apply** or use the reconnect hotkey (Ctrl+Alt+R by default).
+
+`macos/uninstall.sh` removes everything except your config and received files.
+
 ## Develop
 
 ```sh

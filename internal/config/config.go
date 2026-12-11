@@ -13,6 +13,13 @@ type Config struct {
 	Key  string `toml:"key"`
 	Name string `toml:"name"`
 	Port int    `toml:"port"`
+	// Listen makes mwb wait for the Windows peer to connect, for peers such
+	// as a locked-down Windows PC that refuses incoming connections. Host is
+	// the only peer accepted.
+	Listen bool `toml:"listen"`
+	// Clipboard shares copied text with the peer in both directions and
+	// accepts small images from it. Defaults to true.
+	Clipboard *bool `toml:"clipboard"`
 }
 
 func Load(path string) (*Config, error) {
@@ -44,4 +51,9 @@ func Load(path string) (*Config, error) {
 
 func (c *Config) MessagePort() int {
 	return c.Port + 1
+}
+
+// ShareClipboard reports whether clipboard sharing is enabled.
+func (c *Config) ShareClipboard() bool {
+	return c.Clipboard == nil || *c.Clipboard
 }

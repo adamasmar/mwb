@@ -104,3 +104,21 @@ func TestPacketFieldOffsets(t *testing.T) {
 		t.Errorf("wVk at offset 24 = 0x%X, want 0x41", vk)
 	}
 }
+
+func TestClipboardPacketCarriesData(t *testing.T) {
+	p := &Packet{Type: ClipboardText, ID: 5, Src: 1, Des: IDAll}
+	for i := range p.Data {
+		p.Data[i] = byte(i + 1)
+	}
+	buf := p.Marshal()
+	if len(buf) != PacketSizeEx {
+		t.Fatalf("len = %d", len(buf))
+	}
+	got, err := UnmarshalPacket(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Data != p.Data || got.Des != IDAll {
+		t.Fatalf("round trip mismatch: %+v", got)
+	}
+}

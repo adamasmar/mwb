@@ -3,15 +3,33 @@
 package input
 
 /*
-#cgo LDFLAGS: -framework CoreGraphics -framework CoreFoundation
+#cgo LDFLAGS: -framework CoreGraphics -framework CoreFoundation -framework ApplicationServices
+
+#include <ApplicationServices/ApplicationServices.h>
 
 #include <CoreGraphics/CoreGraphics.h>
+
+// heldFlags holds the modifiers the remote side currently has pressed. Every
+// injected event carries exactly these flags, so stray system modifier state
+// (for example a lost Control release) cannot turn a click into a Ctrl-click.
+static CGEventFlags heldFlags = 0;
+
+static CGEventFlags modifierMask(CGKeyCode keycode) {
+	switch (keycode) {
+	case 54: case 55: return kCGEventFlagMaskCommand;
+	case 56: case 60: return kCGEventFlagMaskShift;
+	case 58: case 61: return kCGEventFlagMaskAlternate;
+	case 59: case 62: return kCGEventFlagMaskControl;
+	}
+	return 0;
+}
 
 // postMouseEvent creates and posts a mouse event.
 static int postMouseEvent(CGEventType type, CGFloat x, CGFloat y, CGMouseButton button) {
 	CGPoint point = CGPointMake(x, y);
 	CGEventRef event = CGEventCreateMouseEvent(NULL, type, point, button);
 	if (event == NULL) return -1;
+	CGEventSetFlags(event, heldFlags);
 	CGEventPost(kCGHIDEventTap, event);
 	CFRelease(event);
 	return 0;
@@ -19,8 +37,13 @@ static int postMouseEvent(CGEventType type, CGFloat x, CGFloat y, CGMouseButton 
 
 // postKeyEvent creates and posts a keyboard event.
 static int postKeyEvent(CGKeyCode keycode, int down) {
+	CGEventFlags mask = modifierMask(keycode);
+	if (mask != 0) {
+		if (down) heldFlags |= mask; else heldFlags &= ~mask;
+	}
 	CGEventRef event = CGEventCreateKeyboardEvent(NULL, keycode, down ? true : false);
 	if (event == NULL) return -1;
+	CGEventSetFlags(event, heldFlags);
 	CGEventPost(kCGHIDEventTap, event);
 	CFRelease(event);
 	return 0;
@@ -30,6 +53,7 @@ static int postKeyEvent(CGKeyCode keycode, int down) {
 static int postScrollEvent(int32_t delta) {
 	CGEventRef event = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitLine, 1, delta);
 	if (event == NULL) return -1;
+	CGEventSetFlags(event, heldFlags);
 	CGEventPost(kCGHIDEventTap, event);
 	CFRelease(event);
 	return 0;
@@ -49,6 +73,7 @@ import "C"
 
 import (
 	"fmt"
+	"log/slog"
 )
 
 // VirtualMouse injects mouse events via CoreGraphics.
@@ -66,6 +91,9 @@ func CreateVirtualMouse(name string) (*VirtualMouse, error) {
 	h := float64(C.getMainDisplayHeight())
 	if w == 0 || h == 0 {
 		return nil, fmt.Errorf("could not get display dimensions\nEnsure Accessibility permission is granted:\n  System Settings > Privacy & Security > Accessibility")
+	}
+	if !AccessibilityTrusted() {
+		slog.Warn("Accessibility permission not granted; input events will be ignored by macOS. Grant it in System Settings > Privacy & Security > Accessibility and restart mwb")
 	}
 	return &VirtualMouse{screenW: w, screenH: h}, nil
 }
